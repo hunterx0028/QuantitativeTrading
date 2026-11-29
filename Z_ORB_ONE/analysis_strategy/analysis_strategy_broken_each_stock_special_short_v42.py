@@ -8,6 +8,8 @@
 以下規則由框架處理（同 v40）：早盤分K數篩選、下一根 open 入場、入場前碰漲跌停不做、
 停損空間碰漲停不做、固定停損／追蹤停利／12:50 強制平倉、tick 取整與費用。
 另加 MAX_TRADES_PER_DAY：每日實際入場筆數上限，依入場時間先後保留。
+另加 DAILY_RISK_BUDGET：依入場時間先後，新一筆的停損淨損失（停損價回補＋費用＋稅，每股元）加上當日已入場各筆的停損淨損失
+超過預算就跳過該筆（之後較低價的訊號仍可入場）。停損未跳空時，當日每股淨損益不會低於 -DAILY_RISK_BUDGET。
 """
 
 # ind 模式的回測
@@ -39,12 +41,13 @@ TURNOVER_RANK_MIN = 0.8  # 前一日成交金額於當日清單內百分位（0=
 INTRADAY_DROP_PERCENT = 8.0  # 09:00 起至訊號棒（含）最低價相對昨收跌幅 >= 此值
 STOCK_SCAN_START_TIME = (9, 16)  # 訊號棒最早時間
 MAX_TRADES_PER_DAY = 3  # 每日實際入場筆數上限；None 不限
+DAILY_RISK_BUDGET = 6.0  # 每股元：當日已入場各筆「打到停損的淨損失」加總上限；None 不限
 
 # ======================================================================
 # 共用參數；IDE 直接執行時在此調整。時間標籤視為該分鐘起點。
 # ======================================================================
 SIGNAL_START_TIME = STOCK_SCAN_START_TIME  # 訊號棒最早時間；實際入場為其後下一根有效分K open
-ENTRY_DEADLINE = (12, 0)  # 實際open入場截止（含），不允許截止次分鐘入場
+ENTRY_DEADLINE = (10, 30)  # 實際open入場截止（含）；10:30 後訊號 7-9 月與 10-11 月皆虧
 
 OPTIMIZE_LOSS_PER_LOWER = 2.0  # 固定停損百分比，亦用於漲停入場限制
 OPTIMIZE_PROFIT_PER_LOWER = 5.0  # 浮盈達此百分比啟動追蹤停利，不直接平倉
@@ -69,7 +72,7 @@ STOCK_DATA_SOURCE = "T"  # 僅 HISTORICAL_CACHE_DATE 為空時使用；S: select
 # YYYYMMDD：讀取對應日期 cache，優先於 --to。
 # 字面值 "xxxxxxxx"：讀取 analysis_json_cache/analysis_strategy_broken_each_stock_special_short_api_cache_xxxxxxxx.json，
 # 以檔內最新有效分K日期為截止日，回測檔內全部可用歷史日期；不連 API、不讀 stock_data.py。
-HISTORICAL_CACHE_DATE = ""
+HISTORICAL_CACHE_DATE = "xxxxxxxx"
 MAX_PREVIOUS_CLOSE = 300.0  # 昨收大於此值排除當日交易；等於仍允許
 BROKERAGE_FEE_RATE = 0.001425
 SELL_TRANSACTION_TAX_RATE = 0.003
@@ -136,6 +139,9 @@ def validate_strategy_settings():
         raise ValueError('INTRADAY_DROP_PERCENT 必須介於 0 與 10 之間')
     if MAX_TRADES_PER_DAY is not None and (type(MAX_TRADES_PER_DAY) is not int or MAX_TRADES_PER_DAY <= 0):
         raise ValueError('MAX_TRADES_PER_DAY 必須為正整數或 None')
+    if DAILY_RISK_BUDGET is not None and (type(DAILY_RISK_BUDGET) not in (int, float)
+                                          or not math.isfinite(DAILY_RISK_BUDGET) or DAILY_RISK_BUDGET <= 0):
+        raise ValueError('DAILY_RISK_BUDGET 必須為正數或 None')
     if SIGNAL_START_TIME != STOCK_SCAN_START_TIME:
         raise ValueError('SIGNAL_START_TIME 應等於 STOCK_SCAN_START_TIME')
 
@@ -146,14 +152,15 @@ def strategy_header_lines():
         '（同一日有分K且有前一日資料的股票參與排名；僅用前一日資料）。',
         f'進場：{STOCK_SCAN_START_TIME[0]:02d}:{STOCK_SCAN_START_TIME[1]:02d} 起，09:00至本棒最低價跌幅 >= {INTRADAY_DROP_PERCENT:g}% 後，'
         '前一有效棒 close >= average、本棒 close < average 即為訊號；average 無效不配對、不補算。',
-        f'每日實際入場上限={MAX_TRADES_PER_DAY}筆（依入場時間、股票名稱先後保留）。',
+        f'每日實際入場上限={MAX_TRADES_PER_DAY}筆；每日停損風險預算={DAILY_RISK_BUDGET}元/股'
+        f'（新一筆停損淨損失＋已入場各筆停損淨損失 > 預算則跳過；依入場時間、股票名稱先後）。',
     ]
 
 
 def format_strategy_text(signal):
     f = signal['strategy_fields']
     return (f'昨成交金額百分位={f["turnover_rank"]:.3f} 盤中最大跌幅={f["intraday_drop"]:.2f}% '
-            f'均價={f["signal_average"]:.4f}')
+            f'均價={f["signal_average"]:.4f}' + (f' 停損風險={f["stop_risk"]:.2f}' if 'stop_risk' in f else ''))
 
 def get_day_before_close(bars_by_date, date_key):
     """前一有資料交易日之前一個有資料交易日的最後一根 close（計算昨日振幅基準）。"""
@@ -173,16 +180,28 @@ def iter_valid_average_pairs(session_bars):
         yield index - 1, index
 
 
+def calculate_stop_risk(signal):
+    """打到固定停損時的每股淨損失（正數）；含停損滑價 tick，不以漲停價截斷（偏保守）。"""
+    price_dec = Decimal(str(signal['stop_loss_price']))
+    for _ in range(STOP_SLIPPAGE_TICKS):
+        price_dec = Decimal(str(next_price_up(price_dec)))
+    net_pnl, _ = calculate_net_pnl_for_short_trade(signal['entry_price'], float(price_dec))
+    return -net_pnl
+
+
 def apply_daily_trade_cap(results):
-    """每日實際入場筆數上限：依入場時間、股票名稱先後保留前 MAX_TRADES_PER_DAY 筆。"""
-    if MAX_TRADES_PER_DAY is None:
-        return results
-    kept, counts = [], {}
+    """依入場時間、股票名稱先後：超過 MAX_TRADES_PER_DAY 筆或 DAILY_RISK_BUDGET 的訊號跳過。"""
+    kept, counts, risks = [], {}, {}
     for signal, result in sorted(results, key=lambda pair: (pair[0]['entry_dt'], pair[0]['name'])):
         day = signal['date_str']
-        if counts.get(day, 0) >= MAX_TRADES_PER_DAY:
+        if MAX_TRADES_PER_DAY is not None and counts.get(day, 0) >= MAX_TRADES_PER_DAY:
+            continue
+        risk = calculate_stop_risk(signal)
+        if DAILY_RISK_BUDGET is not None and risks.get(day, 0.0) + risk > DAILY_RISK_BUDGET + 1e-9:
             continue
         counts[day] = counts.get(day, 0) + 1
+        risks[day] = risks.get(day, 0.0) + risk
+        signal['strategy_fields']['stop_risk'] = risk
         kept.append((signal, result))
     return kept
 
