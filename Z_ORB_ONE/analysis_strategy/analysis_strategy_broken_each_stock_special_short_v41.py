@@ -10,7 +10,7 @@
 另加 MAX_TRADES_PER_DAY：每日實際入場筆數上限，依入場時間先後保留。
 """
 
-# ind 模式的回測
+# top 模式的回測
 
 import argparse
 import configparser
