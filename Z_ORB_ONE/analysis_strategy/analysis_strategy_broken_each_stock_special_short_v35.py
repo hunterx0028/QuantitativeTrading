@@ -19,6 +19,9 @@ SIGNAL_START_TIME 起，分K close 由轉弱價上方（前一根有效分K clos
 使用原始 average 欄位，不補算。缺棒以前後有效分K接續判斷。
 """
 
+# vol 模式的回測
+# 看今天和前幾日量價的對比，爆量上漲，再回落跌破轉弱價(如7%->3.3%)時入場
+
 import argparse
 import bisect
 import configparser

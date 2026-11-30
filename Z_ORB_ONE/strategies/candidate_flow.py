@@ -27,6 +27,12 @@ class SharedCandidateFlow:
         self.ind_runtime = None
         self.ind_market_future = None
         self.ind_market_retry_at = 0.0
+        self.top_market = None  # TOP 大盤過濾用的 IX0001 已完成分K快照
+        self.top_market_future = None
+        self.top_market_minute = None
+        self.top_market_retry_at = 0.0
+        self.top_market_pending = {}  # symbol -> (response, ticker, requested_at)：等待大盤分K涵蓋訊號棒
+        self.top_market_skip_logged = set()
 
     def record_scan_completion(self, batch, future):
         """背景完成時記錄時間；僅由主流程列印整輪摘要。"""
@@ -306,14 +312,7 @@ class SharedCandidateFlow:
                 state['vol_quote_not_before'] = a.time.monotonic()
         if (hasattr(a, 'STRATEGY_TOP') and a.STRATEGY_TOP not in disabled
                 and a.STRATEGY_TOP not in candidates):
-            signal, rejected = a.get_top_config().find_candidate(bars, cutoff, up, down)
-            if rejected:
-                disabled.add(a.STRATEGY_TOP)
-                a.trade_log('TOP_REJECTED', symbol=symbol, reason='limit_touched_deadline_or_bars_invalid')
-            elif signal:
-                signal['top_prev_range_percent'] = self.top_range_eligibility.get(symbol, (False, None))[1]
-                state = self.add_candidate(symbol, a.STRATEGY_TOP, signal, ticker, now)
-                state['top_quote_not_before'] = a.time.monotonic()
+            self.evaluate_top(symbol, bars, cutoff, ticker, now, disabled)
         if a.STRATEGY_AVG not in disabled:
             checks = self.check_avg_eligibility(symbol, completed, float(row[5]), cutoff, disabled)
             if (a.STRATEGY_AVG not in disabled and a.STRATEGY_AVG not in candidates
@@ -499,10 +498,85 @@ class SharedCandidateFlow:
                 and now >= decision_ready and monotonic >= self.ind_market_retry_at):
             self.ind_market_future = a.MARKET_SCAN_EXECUTOR.submit(a.fetch_ind_market_candles, sdk)
 
+    def evaluate_top(self, symbol, bars, cutoff, ticker, now, disabled):
+        """TOP 訊號判斷；大盤分K尚未涵蓋訊號棒時保存本次分K，大盤更新後立即重評。"""
+        a = self.api
+        config = a.get_top_config()
+        skipped, waiting = [], []
+        up, down, _, _ = ticker
+        signal, rejected = config.find_candidate(bars, cutoff, up, down, market=self.top_market,
+                                                 market_skipped=skipped, market_waiting=waiting)
+        for signal_dt, status, rise in skipped:
+            key = (symbol, signal_dt)
+            if key not in self.top_market_skip_logged:
+                self.top_market_skip_logged.add(key)
+                a.trade_log('TOP_MARKET_FILTERED', symbol=symbol, signal_time=signal_dt.isoformat(),
+                            reason='market_rise_at_or_above_limit' if status == 'ok' else 'market_bars_missing',
+                            market_rise_percent=rise, limit=config.market_rise_max_percent)
+        if waiting:
+            self.top_market_pending[symbol] = (bars, cutoff, ticker)
+        if rejected:
+            disabled.add(a.STRATEGY_TOP)
+            a.trade_log('TOP_REJECTED', symbol=symbol, reason='limit_touched_deadline_or_bars_invalid')
+        elif signal:
+            signal['top_prev_range_percent'] = self.top_range_eligibility.get(symbol, (False, None))[1]
+            state = self.add_candidate(symbol, a.STRATEGY_TOP, signal, ticker, now)
+            state['top_quote_not_before'] = a.time.monotonic()
+
+    def reevaluate_top_pending(self, states, now):
+        a = self.api
+        pending, self.top_market_pending = self.top_market_pending, {}
+        for symbol, (bars, cutoff, ticker) in pending.items():
+            try:
+                if symbol in states or symbol not in self.rows:
+                    continue
+                disabled = self.prune(symbol, now)
+                if (symbol in self.rows and a.STRATEGY_TOP not in disabled
+                        and a.STRATEGY_TOP not in self.candidates.get(symbol, {})):
+                    self.evaluate_top(symbol, bars, cutoff, ticker, now, disabled)
+                    self.prune(symbol, now)
+            except Exception as exc:
+                a.trade_log('CANDIDATE_SCAN_ERROR', error=True, symbol=symbol, error_msg=repr(exc))
+
+    def process_top_market(self, states, sdk, now):
+        """TOP 大盤過濾：每分鐘於分K輪次秒數取一次 IX0001 分K；失敗依設定秒數重試。"""
+        a = self.api
+        if not hasattr(a, 'STRATEGY_TOP') or not self.strategy_enabled(a.STRATEGY_TOP):
+            return
+        config = a.get_top_config()
+        if not config.market_filter_enabled:
+            return
+        monotonic = a.time.monotonic()
+        if self.top_market_future is not None and self.top_market_future.done():
+            future, self.top_market_future = self.top_market_future, None
+            try:
+                response, requested_at = future.result()
+                cutoff = min(requested_at, now)
+                market = config.build_market(a.parse_avg_candles(response.get('data'), cutoff), cutoff)
+                if self.top_market is None or market['covered_until'] >= self.top_market['covered_until']:
+                    self.top_market = market
+                self.top_market_retry_at = 0.0
+                self.reevaluate_top_pending(states, now)
+            except Exception as exc:
+                a.trade_log('TOP_MARKET_CANDLE_ERROR', error=True, error_msg=repr(exc),
+                            action='大盤分K無效；TOP 訊號暫停建立候選，稍後重試')
+                self.top_market_retry_at = monotonic + a.TOP_MARKET_RETRY_SECONDS
+        hm = (now.hour, now.minute)
+        if not config.signal_start <= hm or hm > config.entry_deadline or self.top_market_future is not None:
+            return
+        minute = now.strftime('%Y-%m-%d %H:%M')
+        due = minute != self.top_market_minute and now.second >= a.AVG_CANDLE_POLL_SECOND
+        retry = self.top_market_retry_at and monotonic >= self.top_market_retry_at
+        if due or retry:
+            self.top_market_minute = minute
+            self.top_market_retry_at = 0.0
+            self.top_market_future = a.MARKET_SCAN_EXECUTOR.submit(a.fetch_top_market_candles, sdk)
+
     def process(self, states, sdk, trade_sdk):
         a = self.api
         now = a.now_tpe()
         self.process_ind_market(sdk, now)
+        self.process_top_market(states, sdk, now)
         for future, symbol in list(self.candles.items()):
             if not future.done():
                 continue

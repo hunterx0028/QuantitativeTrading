@@ -120,7 +120,13 @@ TOP_STOP_LOSS_PERCENT = 2.0
 TOP_TAKE_PROFIT_PERCENT = 5.0
 TOP_FORCE_CLOSE_TIME = (12, 50)
 TOP_ENTRY_ORDER_QUANTITY = 1
-TOP_MAX_TRADES_PER_DAY = 3  # 每日TOP嘗試送單筆數上限（含拒單／結果未知），達到後停止TOP新進場；None不限
+TOP_MAX_TRADES_PER_DAY = None  # 每日TOP嘗試送單筆數上限（含拒單／結果未知），達到後停止TOP新進場；None不限
+# TOP 大盤過濾（回測 v41 MARKET_RISE_FROM_0915_MAX）：訊號棒當分鐘 IX0001 close 相對基準時間（含以前最後一根）
+# close 漲幅 >= 此值（%）時該棒不進場，繼續找同檔下一個訊號；None 不啟用。大盤分K未涵蓋訊號棒分鐘前不建立候選。
+TOP_MARKET_KEY = 'TWSE:MARKET'  # symbol 由開盤前已驗證快照取得（IX0001）
+TOP_MARKET_REFERENCE_TIME = (9, 15)
+TOP_MARKET_RISE_FROM_0915_MAX = 0.5
+TOP_MARKET_RETRY_SECONDS = 5.0  # 大盤分K查詢失敗後重試間隔
 
 
 ORDER_RESULTS_UPDATE_SECONDS = 10.0  # 成交價量校正查詢間隔，避免每筆下單後立即查詢造成交易 API 連線異常

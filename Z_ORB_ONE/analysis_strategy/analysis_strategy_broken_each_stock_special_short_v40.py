@@ -18,6 +18,7 @@
 """
 
 # ind 模式的回測
+# 大盤比昨收跌如 1.2% 以上，由上往下跌破均價才放空
 
 import argparse
 import configparser

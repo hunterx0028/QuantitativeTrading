@@ -30,6 +30,8 @@ FALL 已取消固定百分比停損及其入場空間篩選。確認成交後，
 
 TOP 對應回測 v41：昨日振幅（昨高−昨低）／前日收盤 <= `TOP_PREV_RANGE_MAX_PERCENT` 的股票，於 `TOP_SIGNAL_START_TIME` 起，完成分K收盤自當日最高價回落 >= `TOP_PULLBACK_FROM_HIGH_PERCENT`，且前一棒 close < average、本棒 high >= average 但 close < average（均價反壓）時建立候選，訊號棒下一分鐘起以即時報價入場。前一日資料由 aggregate v3 以已取得的日K產生，經 v3_re 寫入 `stock_data.top_history_by_symbol`／`top_history_reference_date`（位於 `vol_history_reference_date` 之後）；缺漏或昨收不一致只停用該檔 TOP。
 
+TOP 大盤過濾（回測 v41 `MARKET_RISE_FROM_0915_MAX`）：`TOP_MARKET_RISE_FROM_0915_MAX` 不為 `None` 時，訊號棒當分鐘（含以前最後一根）IX0001 close 相對 `TOP_MARKET_REFERENCE_TIME`（含以前最後一根）close 漲幅 >= 門檻，該棒不進場並繼續找同檔下一個訊號；當日沒有基準棒或訊號棒以前沒有大盤分K時該棒也不進場。大盤分K於 `TOP_SIGNAL_START_TIME`～`TOP_ENTRY_DEADLINE` 每分鐘在 `AVG_CANDLE_POLL_SECOND` 取一次（`fetch_top_market_candles`，symbol 取自 `TOP_MARKET_KEY` 快照），失敗每 `TOP_MARKET_RETRY_SECONDS` 重試；大盤分K尚未涵蓋訊號棒分鐘時不建立候選，保存該次股票分K，大盤更新後立即重評。`TOP_MARKET_FILTERED` 記錄被過濾的訊號，`TOP_MARKET_CANDLE_ERROR` 記錄大盤分K失敗。
+
 `TOP_MAX_TRADES_PER_DAY`、`IND_MAX_TRADES_PER_DAY` 為每日嘗試送單筆數上限（含拒單、委託中及結果未知），達到後該策略停止新候選與分K掃描，既有委託及持倉照常管理；`None` 表示不限。`STRATEGY_DAILY_CAP_REACHED` 記錄被上限擋下的候選，`STRATEGY_LOCKED` 另記錄當日累計嘗試數。
 
 `stock_data.py` 不會在主程式或策略模組匯入時被讀取。只有呼叫 `main()` 後，完成環境準備才載入股票池。仍維持每日只啟動一次、不支援盤中恢復的原有前提。

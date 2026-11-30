@@ -8,9 +8,13 @@
 以下規則由框架處理（同 v40）：早盤分K數篩選、下一根 open 入場、入場前碰漲跌停不做、
 停損空間碰漲停不做、固定停損／追蹤停利／12:50 強制平倉、tick 取整與費用。
 另加 MAX_TRADES_PER_DAY：每日實際入場筆數上限，依入場時間先後保留。
+另加 MARKET_RISE_FROM_0915_MAX：訊號棒當分鐘（含以前最後一根）IX0001 close 相對 MARKET_REFERENCE_TIME（含以前最後一根）
+close 的漲幅 >= 此值時，該棒不進場，繼續往後找同檔下一個訊號（大盤正從 09:15 往上拉時不逆勢放空）。
+當日沒有基準棒或訊號棒以前沒有大盤分K時，不進場。
 """
 
 # top 模式的回測
+# 昨日為窄幅股(例如開盤即漲停)，本日自高點回落後，被均價反壓放空
 
 import argparse
 import configparser
@@ -33,12 +37,14 @@ if str(PROJECT_ROOT) not in sys.path:
 # 【策略參數】新策略的參數加在這裡
 # ======================================================================
 STRATEGY_LOWER = 'QUIET_PULLBACK_AVERAGE_REJECT_V41'
-MARKET_CACHE_KEY = 'TWSE:MARKET'  # 框架讀取 cache 需要；v41 訊號不使用大盤
+MARKET_CACHE_KEY = 'TWSE:MARKET'  # IX0001 在共用 cache 中的名稱；v41 用於大盤上漲過濾
 MARKET_SYMBOL = 'IX0001'  # 當日模式補抓大盤分K用
 PREV_RANGE_MAX_PERCENT = 3.2  # 昨日（高−低）／前日收盤×100 <= 此值才入選
 PULLBACK_FROM_HIGH_PERCENT = 3.5  # 訊號棒 close 相對 09:00 起最高價的回落幅度 >= 此值
 STOCK_SCAN_START_TIME = (9, 16)  # 訊號棒最早時間
-MAX_TRADES_PER_DAY = 3  # 每日實際入場筆數上限；None 不限
+MAX_TRADES_PER_DAY = None  # 每日實際入場筆數上限；None 不限
+MARKET_REFERENCE_TIME = (9, 15)  # 大盤基準棒：此分鐘（含）以前最後一根 IX0001 close
+MARKET_RISE_FROM_0915_MAX = 0.5  # 訊號棒當分鐘 IX0001 close 相對基準 close 漲幅 >= 此值（%）則該棒不進場；None 不限
 
 # ======================================================================
 # 共用參數；IDE 直接執行時在此調整。時間標籤視為該分鐘起點。
@@ -106,15 +112,44 @@ def find_signal(session_bars, day_info):
         pullback = (1 - bar['close'] / running_high[index]) * 100
         if (prev_bar['close'] < prev_bar['average'] and bar['high'] >= average
                 and bar['close'] < average and pullback >= PULLBACK_FROM_HIGH_PERCENT):
+            market_rise = get_market_rise_from_reference(day_info['context'], day_info['date_key'], bar['dt'])
+            if market_rise is None:
+                continue
+            if MARKET_RISE_FROM_0915_MAX is not None and market_rise >= MARKET_RISE_FROM_0915_MAX:
+                continue
             return index, {'prev_range': prev_range, 'pullback': pullback,
                            'day_high': running_high[index], 'signal_average': average,
-                           'previous_change': (yesterday['close'] / day_before_close - 1) * 100}
+                           'previous_change': (yesterday['close'] / day_before_close - 1) * 100,
+                           'market_rise': market_rise}
     return None
 
 
+def get_market_rise_from_reference(context, date_key, signal_dt):
+    """訊號棒當分鐘（含以前最後一根）IX0001 close 相對基準棒 close 的漲幅（%）；資料不足回傳 None。"""
+    market = context['market'].get(date_key)
+    if market is None or market['reference_close'] is None:
+        return None
+    current = None
+    for dt, close in market['bars']:
+        if dt > signal_dt:
+            break
+        current = close
+    if current is None:
+        return None
+    return (current / market['reference_close'] - 1) * 100
+
+
 def build_market_context(bars_by_stock, target_date):
-    """v41 不需跨股票資料。"""
-    return {}
+    """每日 IX0001 有效分K（時間、close）與基準棒 close；只供訊號棒當分鐘以前的比較。"""
+    market = {}
+    for date_key, bars in bars_by_stock[MARKET_CACHE_KEY].items():
+        if date.fromisoformat(date_key) > target_date:
+            continue
+        session = [(bar['dt'], bar['close']) for bar in get_session_bars(bars)
+                   if parse_positive_number(bar['close']) is not None]
+        reference = [close for dt, close in session if (dt.hour, dt.minute) <= MARKET_REFERENCE_TIME]
+        market[date_key] = {'bars': session, 'reference_close': reference[-1] if reference else None}
+    return {'market': market}
 
 
 def validate_strategy_settings():
@@ -126,6 +161,11 @@ def validate_strategy_settings():
         raise ValueError('MAX_TRADES_PER_DAY 必須為正整數或 None')
     if SIGNAL_START_TIME != STOCK_SCAN_START_TIME:
         raise ValueError('SIGNAL_START_TIME 應等於 STOCK_SCAN_START_TIME')
+    if MARKET_RISE_FROM_0915_MAX is not None and (type(MARKET_RISE_FROM_0915_MAX) not in (int, float)
+                                                  or not math.isfinite(MARKET_RISE_FROM_0915_MAX)):
+        raise ValueError('MARKET_RISE_FROM_0915_MAX 必須為有限數值或 None')
+    if MARKET_REFERENCE_TIME >= STOCK_SCAN_START_TIME:
+        raise ValueError('MARKET_REFERENCE_TIME 必須早於 STOCK_SCAN_START_TIME')
 
 
 def strategy_header_lines():
@@ -134,6 +174,9 @@ def strategy_header_lines():
         f'{STOCK_SCAN_START_TIME[0]:02d}:{STOCK_SCAN_START_TIME[1]:02d} 起，前一有效棒 close < average、'
         f'本棒 high >= average 且 close < average（均價反壓），且本棒 close 自09:00起最高價回落 >= {PULLBACK_FROM_HIGH_PERCENT:g}%。',
         'average 無效的棒不配對、不補算；每檔每日只取第一個訊號。',
+        (f'大盤過濾：訊號棒當分鐘 {MARKET_SYMBOL} close 相對 {MARKET_REFERENCE_TIME[0]:02d}:{MARKET_REFERENCE_TIME[1]:02d}'
+         f'（含以前最後一根）close 漲幅 >= {MARKET_RISE_FROM_0915_MAX:g}% 時該棒不進場，繼續找同檔下一個訊號。'
+         if MARKET_RISE_FROM_0915_MAX is not None else '大盤過濾：不啟用（仍需有大盤基準棒才進場）。'),
         f'每日實際入場上限={MAX_TRADES_PER_DAY}筆（依入場時間、股票名稱先後保留）。',
     ]
 
@@ -141,7 +184,8 @@ def strategy_header_lines():
 def format_strategy_text(signal):
     f = signal['strategy_fields']
     return (f'昨振幅={f["prev_range"]:.2f}% 昨漲跌={f["previous_change"]:+.2f}% '
-            f'當日高={f["day_high"]:.2f} 回落={f["pullback"]:.2f}% 均價={f["signal_average"]:.4f}')
+            f'當日高={f["day_high"]:.2f} 回落={f["pullback"]:.2f}% 均價={f["signal_average"]:.4f} '
+            f'大盤自基準={f["market_rise"]:+.2f}%')
 
 def get_day_before_close(bars_by_date, date_key):
     """前一有資料交易日之前一個有資料交易日的最後一根 close（計算昨日振幅基準）。"""

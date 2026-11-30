@@ -150,6 +150,10 @@ from strategy_config import (
     TOP_FORCE_CLOSE_TIME,
     TOP_ENTRY_ORDER_QUANTITY,
     TOP_MAX_TRADES_PER_DAY,
+    TOP_MARKET_KEY,
+    TOP_MARKET_REFERENCE_TIME,
+    TOP_MARKET_RISE_FROM_0915_MAX,
+    TOP_MARKET_RETRY_SECONDS,
     ORDER_RESULTS_UPDATE_SECONDS,
     ORDER_RESULTS_QUERY_START_TIME,
     ORDER_RESULTS_RATE_LIMIT_COOLDOWN_SECONDS,
@@ -288,7 +292,9 @@ def is_top_strategy(state):
 def get_top_config():
     return TopConfig(prev_range_max_percent=TOP_PREV_RANGE_MAX_PERCENT,
                      pullback_from_high_percent=TOP_PULLBACK_FROM_HIGH_PERCENT,
-                     signal_start=TOP_SIGNAL_START_TIME, entry_deadline=TOP_ENTRY_DEADLINE)
+                     signal_start=TOP_SIGNAL_START_TIME, entry_deadline=TOP_ENTRY_DEADLINE,
+                     market_reference_time=TOP_MARKET_REFERENCE_TIME,
+                     market_rise_max_percent=TOP_MARKET_RISE_FROM_0915_MAX)
 
 
 def validate_daily_trade_cap(name, value):
@@ -307,6 +313,30 @@ def validate_top_config():
     if not TOP_ENTRY_DEADLINE < TOP_FORCE_CLOSE_TIME <= (13, 30):
         raise ValueError('TOP 平倉時間須晚於入場截止且不晚於13:30')
     validate_daily_trade_cap('TOP_MAX_TRADES_PER_DAY', TOP_MAX_TRADES_PER_DAY)
+    if (type(TOP_MARKET_RETRY_SECONDS) not in (int, float) or not math.isfinite(TOP_MARKET_RETRY_SECONDS)
+            or not 0 < TOP_MARKET_RETRY_SECONDS < 60):
+        raise ValueError('TOP_MARKET_RETRY_SECONDS 須介於0與60秒')
+    if get_top_config().market_filter_enabled:
+        get_top_market_snapshot()
+
+
+def get_top_market_snapshot():
+    snapshot = market_previous_close_indices.get(TOP_MARKET_KEY)
+    if (not isinstance(snapshot, dict) or not isinstance(snapshot.get('symbol'), str)
+            or not snapshot['symbol'].strip()):
+        raise ValueError(f'TOP 大盤過濾缺少有效 {TOP_MARKET_KEY} symbol 快照')
+    return snapshot
+
+
+def fetch_top_market_candles(realtime_sdk):
+    snapshot = get_top_market_snapshot()
+    with marketdata_priority(MARKETDATA_PRIORITY_INDEX):
+        requested_at = now_tpe()
+        response = get_stock_rest_client(realtime_sdk).intraday.candles(
+            symbol=snapshot['symbol'], timeframe='1', sort='asc')
+    if not isinstance(response, dict) or response.get('symbol') != snapshot['symbol']:
+        raise ValueError('TOP 大盤分K標的不符或格式錯誤')
+    return response, requested_at
 
 
 def get_top_reference_date():

@@ -12,6 +12,7 @@ average 僅採 API 欄位，不補算。
 """
 
 # avg 模式的回測
+# 只看今天的分K和均價，型態是「上 → 下 → 上 → 跌破」時入場
 
 import argparse
 import configparser
