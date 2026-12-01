@@ -78,6 +78,8 @@ class SharedCandidateFlow:
             supported.add(a.STRATEGY_TOP)
         if hasattr(a, 'STRATEGY_DWN'):
             supported.add(a.STRATEGY_DWN)
+        if hasattr(a, 'STRATEGY_MID'):
+            supported.add(a.STRATEGY_MID)
         if len(a.STRATEGY_PRIORITY) != len(supported) or set(a.STRATEGY_PRIORITY) != supported:
             raise ValueError(f"STRATEGY_PRIORITY 必須各包含 {sorted(supported)} 一次")
         if a.STOCK_DATA_SOURCE not in ("T", "S"):
@@ -205,6 +207,8 @@ class SharedCandidateFlow:
             deadlines.append((a.STRATEGY_TOP, a.TOP_ENTRY_DEADLINE))
         if hasattr(a, 'STRATEGY_DWN'):
             deadlines.append((a.STRATEGY_DWN, a.DWN_ENTRY_DEADLINE))
+        if hasattr(a, 'STRATEGY_MID'):
+            deadlines.append((a.STRATEGY_MID, a.MID_ENTRY_DEADLINE))
         return deadlines
 
     def check_avg_eligibility(self, symbol, completed, previous_close, now, disabled):
@@ -340,6 +344,15 @@ class SharedCandidateFlow:
                 signal['dwn_prev_volume_ratio'] = self.dwn_volume_eligibility.get(symbol, (False, None))[1]
                 state = self.add_candidate(symbol, a.STRATEGY_DWN, signal, ticker, now)
                 state['dwn_quote_not_before'] = a.time.monotonic()
+        if (hasattr(a, 'STRATEGY_MID') and a.STRATEGY_MID not in disabled
+                and a.STRATEGY_MID not in candidates):
+            signal, reason = a.get_mid_config().find_candidate(bars, float(row[5]), cutoff, up, down)
+            if reason:
+                disabled.add(a.STRATEGY_MID)
+                a.trade_log('MID_REJECTED', symbol=symbol, reason=reason)
+            elif signal:
+                state = self.add_candidate(symbol, a.STRATEGY_MID, signal, ticker, now)
+                state['mid_quote_not_before'] = a.time.monotonic()
         if a.STRATEGY_AVG not in disabled:
             checks = self.check_avg_eligibility(symbol, completed, float(row[5]), cutoff, disabled)
             if (a.STRATEGY_AVG not in disabled and a.STRATEGY_AVG not in candidates
@@ -408,6 +421,7 @@ class SharedCandidateFlow:
             is_ind = strategy == getattr(a, 'STRATEGY_IND', None)
             is_top = strategy == getattr(a, 'STRATEGY_TOP', None)
             is_dwn = strategy == getattr(a, 'STRATEGY_DWN', None)
+            is_mid = strategy == getattr(a, 'STRATEGY_MID', None)
             # 所有策略共用：入場前曾觸及漲跌停，當日不得進場。
             if high >= state['limit_up_price'] or low <= state['limit_down_price']:
                 self.disabled.setdefault(symbol, set()).add(strategy)
@@ -441,6 +455,12 @@ class SharedCandidateFlow:
                         or datetime.fromisoformat(state['dwn_entry_time']) > now
                         or requested_at is None
                         or requested_at < state.get('dwn_quote_not_before', float('inf'))):
+                    continue
+            elif is_mid:
+                if (not state.get('mid_entry_time')
+                        or datetime.fromisoformat(state['mid_entry_time']) > now
+                        or requested_at is None
+                        or requested_at < state.get('mid_quote_not_before', float('inf'))):
                     continue
             elif a.is_avg_strategy(state):
                 if not state.get('avg_entry_time') or datetime.fromisoformat(state['avg_entry_time']) > now:
@@ -633,6 +653,8 @@ class SharedCandidateFlow:
             starts.append(a.TOP_SIGNAL_START_TIME)
         if hasattr(a, 'STRATEGY_DWN') and self.strategy_enabled(a.STRATEGY_DWN):
             starts.append(a.DWN_SIGNAL_START_TIME)
+        if hasattr(a, 'STRATEGY_MID') and self.strategy_enabled(a.STRATEGY_MID):
+            starts.append(a.MID_SIGNAL_START_TIME)
         start = min(starts) if starts else (23, 59)
         if (not self.candles and self.scan_timing is None
                 and minute != self.last_scan and now.second >= a.AVG_CANDLE_POLL_SECOND

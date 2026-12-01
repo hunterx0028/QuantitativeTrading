@@ -12,6 +12,7 @@
 | `strategies/broken.py` | BROKEN 固定窗口、價差上限、low/close 連續確認及當分鐘 open 檢查 |
 | `strategies/top.py` | TOP（v41）前一日資料建立與驗證、昨日窄幅名單、均價反壓訊號 |
 | `strategies/dwn.py` | DWN（v44）前一日量比名單、開盤重挫判斷、09:30～09:35 跌破均價訊號 |
+| `strategies/mid.py` | MID（v45）早盤大振幅上漲判斷、11:00～12:15 站回均價訊號 |
 | `strategies/candidate_flow.py` | 三策略共用背景分 K、獨立候選與淘汰、送單仲裁、即時報價及整輪耗時紀錄 |
 | `runtime_environment.py` | 本機檔案／S3 準備、延後載入股票池、互動／非互動登入及登出清理 |
 | `marketdata_transport.py` | 日內行情 HTTP 連線及讀取逾時；需與主程式放在同一層 |
@@ -35,7 +36,9 @@ TOP 大盤過濾（回測 v41 `MARKET_RISE_FROM_0915_MAX`）：`TOP_MARKET_RISE_
 
 DWN 對應回測 v44：開盤前以 `stock_data.vol_history_by_symbol`（與 VOL 同一份五日分K量能）計算前一日量 ÷ 前 `DWN_VOLUME_AVERAGE_DAYS` 日（含前一日）平均量，>= `DWN_PREV_VOLUME_RATIO_MIN` 才保留 DWN（`DWN_VOLUME_FILTER` 記錄名單）；量能缺漏、日期或昨收不符只停用該檔 DWN，量能參考日與最近交易日不符時（VOL 或 DWN 任一啟用）程序終止。盤中 09:00～`DWN_EARLY_WINDOW_END`（不含）已完成分K最低價相對昨收跌幅 >= `DWN_EARLY_DROP_PERCENT`，且 `DWN_SIGNAL_START_TIME`～`DWN_SIGNAL_END_TIME`（含）間相鄰兩根 average 皆有效、前一棒 close > average、本棒 close < average 時建立候選，訊號棒下一分鐘起以即時報價入場，最晚 `DWN_ENTRY_DEADLINE`（回測為下一根 open）。入場前分K觸及漲跌停、開盤跌幅不足、訊號區間結束仍無訊號時當日停用 DWN，`DWN_REJECTED` 記錄原因（limit_touched／early_drop_insufficient／early_bars_missing／no_signal_in_window／entry_after_deadline）。停損、追蹤停利、平倉時間與張數使用 `DWN_*` 參數。
 
-`TOP_MAX_TRADES_PER_DAY`、`IND_MAX_TRADES_PER_DAY`、`DWN_MAX_TRADES_PER_DAY` 為每日嘗試送單筆數上限（含拒單、委託中及結果未知），達到後該策略停止新候選與分K掃描，既有委託及持倉照常管理；`None` 表示不限。`STRATEGY_DAILY_CAP_REACHED` 記錄被上限擋下的候選，`STRATEGY_LOCKED` 另記錄當日累計嘗試數。
+MID 對應回測 v45：09:00～`MID_MORNING_WINDOW_END`（不含）已完成分K振幅（最高−最低）／昨收 >= `MID_MORNING_RANGE_PERCENT`，且區間最後一根 close 相對昨收 >= `MID_MORNING_CLOSE_RISE_PERCENT`；`MID_SIGNAL_START_TIME`～`MID_SIGNAL_END_TIME`（含）間相鄰兩根 average 皆有效、前一棒 close < average、本棒 close > average（回落後站回均價）時建立候選，訊號棒下一分鐘起以即時報價放空，最晚 `MID_ENTRY_DEADLINE`。不需前一日資料。入場前分K觸及漲跌停、早盤條件不符、訊號區間結束仍無訊號時當日停用 MID，`MID_REJECTED` 記錄原因（limit_touched／morning_bars_missing／morning_condition_unmet／no_signal_in_window／entry_after_deadline）。**MID 平倉時間 `MID_FORCE_CLOSE_TIME` 為 13:00（其他策略 12:50）**，驗證不得晚於 13:15，以預留 13:25 收盤集合競價前的處理時間。
+
+`TOP_MAX_TRADES_PER_DAY`、`IND_MAX_TRADES_PER_DAY`、`DWN_MAX_TRADES_PER_DAY`、`MID_MAX_TRADES_PER_DAY` 為每日嘗試送單筆數上限（含拒單、委託中及結果未知），達到後該策略停止新候選與分K掃描，既有委託及持倉照常管理；`None` 表示不限。`STRATEGY_DAILY_CAP_REACHED` 記錄被上限擋下的候選，`STRATEGY_LOCKED` 另記錄當日累計嘗試數。
 
 `stock_data.py` 不會在主程式或策略模組匯入時被讀取。只有呼叫 `main()` 後，完成環境準備才載入股票池。仍維持每日只啟動一次、不支援盤中恢復的原有前提。
 
