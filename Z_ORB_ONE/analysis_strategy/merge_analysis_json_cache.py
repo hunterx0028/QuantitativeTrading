@@ -3,14 +3,18 @@
 目標檔既有內容先載入，再依來源檔修改時間由舊到新合併。
 同一股票／指數、同一時間只保留一筆；內容衝突時較新來源覆蓋。
 來源檔不變動；任一來源格式錯誤即中止，不覆寫目標檔。
+目標檔寫完後另存同名 .gz 壓縮檔（覆蓋舊檔），供線上分析取用。
 """
 import argparse
+import gzip
 import json
+import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 TARGET_NAME = 'analysis_strategy_broken_each_stock_special_short_api_cache_xxxxxxxx.json'
+GZIP_NAME = TARGET_NAME + '.gz'
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent / 'analysis_json_cache'
 TAIPEI = timezone(timedelta(hours=8))
 
@@ -26,6 +30,23 @@ def row_key(row):
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=TAIPEI)
     return dt.astimezone(TAIPEI).isoformat()
+
+
+def write_gzip_copy(target):
+    """將目標檔壓縮為同資料夾的 GZIP_NAME；先寫暫存檔再取代，失敗時保留舊壓縮檔。"""
+    destination = target.with_name(GZIP_NAME)
+    temporary = None
+    try:
+        with NamedTemporaryFile('wb', dir=target.parent, suffix='.gz.tmp', delete=False) as raw:
+            temporary = Path(raw.name)
+            with target.open('rb') as source, gzip.GzipFile(
+                    filename=TARGET_NAME, mode='wb', fileobj=raw, compresslevel=6) as stream:
+                shutil.copyfileobj(source, stream, 1024 * 1024)
+        temporary.replace(destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return destination
 
 
 def merge_cache(cache_dir=DEFAULT_CACHE_DIR):
@@ -90,6 +111,10 @@ def merge_cache(cache_dir=DEFAULT_CACHE_DIR):
     print(f'完成：{target}\n來源檔數={len(sources)} 股票數={len(minute)} '
           f'股票分K數={sum(len(rows) for rows in minute.values())} '
           f'重複筆數={duplicates} 其中內容衝突={conflicts}')
+    print('壓縮中…', flush=True)
+    compressed = write_gzip_copy(target)
+    print(f'壓縮完成：{compressed.name} 大小={compressed.stat().st_size / 1024 / 1024:.1f}MB '
+          f'（原檔 {target.stat().st_size / 1024 / 1024:.1f}MB）')
     # 去重索引的 key 已正規化為台北時間；同股票同日期只累計一次。
     daily_stock_counts = {}
     for rows in tables.get('minute_raw_by_symbol', {}).values():

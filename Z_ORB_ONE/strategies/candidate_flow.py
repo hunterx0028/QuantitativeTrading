@@ -21,6 +21,7 @@ class SharedCandidateFlow:
         self.tickers = {}
         self.vol_turnover_eligibility = {}
         self.top_range_eligibility = {}
+        self.dwn_volume_eligibility = {}  # symbol -> (eligible, 前一日量比)
         self.entry_attempts = {}  # strategy -> 當日已嘗試送單筆數（含拒單／結果未知）
         self.scan_timing = None
         self.scan_timing_lock = Lock()
@@ -75,6 +76,8 @@ class SharedCandidateFlow:
                 self.ind_runtime = a.get_ind_runtime()
         if hasattr(a, 'STRATEGY_TOP'):
             supported.add(a.STRATEGY_TOP)
+        if hasattr(a, 'STRATEGY_DWN'):
+            supported.add(a.STRATEGY_DWN)
         if len(a.STRATEGY_PRIORITY) != len(supported) or set(a.STRATEGY_PRIORITY) != supported:
             raise ValueError(f"STRATEGY_PRIORITY 必須各包含 {sorted(supported)} 一次")
         if a.STOCK_DATA_SOURCE not in ("T", "S"):
@@ -102,6 +105,18 @@ class SharedCandidateFlow:
                         valid_history_count=sum(value[1] is not None for value in self.top_range_eligibility.values()),
                         eligible_count=sum(value[0] for value in self.top_range_eligibility.values()),
                         eligible=','.join(sorted(symbol for symbol, value in self.top_range_eligibility.items()
+                                                 if value[0])))
+        if hasattr(a, 'STRATEGY_DWN') and self.strategy_enabled(a.STRATEGY_DWN):
+            # 開盤前固定名單；量能缺漏、日期或昨收不符、量比未達門檻者只停用DWN。
+            self.dwn_volume_eligibility = a.get_dwn_config().build_eligibility(
+                self.rows, a.vol_history_by_symbol, a.get_vol_reference_date(), a.now_tpe())
+            for symbol in self.rows:
+                if not self.dwn_volume_eligibility.get(symbol, (False, None))[0]:
+                    self.disabled.setdefault(symbol, set()).add(a.STRATEGY_DWN)
+            a.trade_log('DWN_VOLUME_FILTER', pool_count=len(self.rows),
+                        valid_history_count=sum(value[1] is not None for value in self.dwn_volume_eligibility.values()),
+                        eligible_count=sum(value[0] for value in self.dwn_volume_eligibility.values()),
+                        eligible=','.join(sorted(symbol for symbol, value in self.dwn_volume_eligibility.items()
                                                  if value[0])))
         self.initialized = True
 
@@ -188,6 +203,8 @@ class SharedCandidateFlow:
             deadlines.append((a.STRATEGY_IND, a.IND_ENTRY_DEADLINE))
         if hasattr(a, 'STRATEGY_TOP'):
             deadlines.append((a.STRATEGY_TOP, a.TOP_ENTRY_DEADLINE))
+        if hasattr(a, 'STRATEGY_DWN'):
+            deadlines.append((a.STRATEGY_DWN, a.DWN_ENTRY_DEADLINE))
         return deadlines
 
     def check_avg_eligibility(self, symbol, completed, previous_close, now, disabled):
@@ -313,6 +330,16 @@ class SharedCandidateFlow:
         if (hasattr(a, 'STRATEGY_TOP') and a.STRATEGY_TOP not in disabled
                 and a.STRATEGY_TOP not in candidates):
             self.evaluate_top(symbol, bars, cutoff, ticker, now, disabled)
+        if (hasattr(a, 'STRATEGY_DWN') and a.STRATEGY_DWN not in disabled
+                and a.STRATEGY_DWN not in candidates):
+            signal, reason = a.get_dwn_config().find_candidate(bars, float(row[5]), cutoff, up, down)
+            if reason:
+                disabled.add(a.STRATEGY_DWN)
+                a.trade_log('DWN_REJECTED', symbol=symbol, reason=reason)
+            elif signal:
+                signal['dwn_prev_volume_ratio'] = self.dwn_volume_eligibility.get(symbol, (False, None))[1]
+                state = self.add_candidate(symbol, a.STRATEGY_DWN, signal, ticker, now)
+                state['dwn_quote_not_before'] = a.time.monotonic()
         if a.STRATEGY_AVG not in disabled:
             checks = self.check_avg_eligibility(symbol, completed, float(row[5]), cutoff, disabled)
             if (a.STRATEGY_AVG not in disabled and a.STRATEGY_AVG not in candidates
@@ -380,6 +407,7 @@ class SharedCandidateFlow:
             is_vol = strategy == getattr(a, 'STRATEGY_VOL', None)
             is_ind = strategy == getattr(a, 'STRATEGY_IND', None)
             is_top = strategy == getattr(a, 'STRATEGY_TOP', None)
+            is_dwn = strategy == getattr(a, 'STRATEGY_DWN', None)
             # 所有策略共用：入場前曾觸及漲跌停，當日不得進場。
             if high >= state['limit_up_price'] or low <= state['limit_down_price']:
                 self.disabled.setdefault(symbol, set()).add(strategy)
@@ -407,6 +435,12 @@ class SharedCandidateFlow:
                         or datetime.fromisoformat(state['top_entry_time']) > now
                         or requested_at is None
                         or requested_at < state.get('top_quote_not_before', float('inf'))):
+                    continue
+            elif is_dwn:
+                if (not state.get('dwn_entry_time')
+                        or datetime.fromisoformat(state['dwn_entry_time']) > now
+                        or requested_at is None
+                        or requested_at < state.get('dwn_quote_not_before', float('inf'))):
                     continue
             elif a.is_avg_strategy(state):
                 if not state.get('avg_entry_time') or datetime.fromisoformat(state['avg_entry_time']) > now:
@@ -597,6 +631,8 @@ class SharedCandidateFlow:
             starts.append(min(a.IND_MARKET_CHECK_TIME, a.IND_STOCK_SCAN_START_TIME))
         if hasattr(a, 'STRATEGY_TOP') and self.strategy_enabled(a.STRATEGY_TOP):
             starts.append(a.TOP_SIGNAL_START_TIME)
+        if hasattr(a, 'STRATEGY_DWN') and self.strategy_enabled(a.STRATEGY_DWN):
+            starts.append(a.DWN_SIGNAL_START_TIME)
         start = min(starts) if starts else (23, 59)
         if (not self.candles and self.scan_timing is None
                 and minute != self.last_scan and now.second >= a.AVG_CANDLE_POLL_SECOND

@@ -40,6 +40,7 @@ from strategies.candidate_flow import SharedCandidateFlow
 from strategies.vol import VolConfig
 from strategies.ind import IndConfig, IndRuntime
 from strategies.top import TopConfig
+from strategies.dwn import DwnConfig
 
 
 class TeeStream:
@@ -72,6 +73,7 @@ from strategy_config import (
     STRATEGY_VOL,
     STRATEGY_IND,
     STRATEGY_TOP,
+    STRATEGY_DWN,
     TRADE_SIDE_SHORT,
     TRADE_SIDE_LONG,
     ENABLE_PROFIT_PROTECTION,
@@ -86,6 +88,7 @@ from strategy_config import (
     ENABLE_VOL,
     ENABLE_IND,
     ENABLE_TOP,
+    ENABLE_DWN,
     PREOPEN_TICKER_ATTEMPTS,
     AVG_STAGE_1_START_TIME,
     AVG_STAGE_1_MIN_BARS,
@@ -154,6 +157,18 @@ from strategy_config import (
     TOP_MARKET_REFERENCE_TIME,
     TOP_MARKET_RISE_FROM_0915_MAX,
     TOP_MARKET_RETRY_SECONDS,
+    DWN_EARLY_WINDOW_END,
+    DWN_EARLY_DROP_PERCENT,
+    DWN_PREV_VOLUME_RATIO_MIN,
+    DWN_VOLUME_AVERAGE_DAYS,
+    DWN_SIGNAL_START_TIME,
+    DWN_SIGNAL_END_TIME,
+    DWN_ENTRY_DEADLINE,
+    DWN_STOP_LOSS_PERCENT,
+    DWN_TAKE_PROFIT_PERCENT,
+    DWN_FORCE_CLOSE_TIME,
+    DWN_ENTRY_ORDER_QUANTITY,
+    DWN_MAX_TRADES_PER_DAY,
     ORDER_RESULTS_UPDATE_SECONDS,
     ORDER_RESULTS_QUERY_START_TIME,
     ORDER_RESULTS_RATE_LIMIT_COOLDOWN_SECONDS,
@@ -287,6 +302,30 @@ def is_ind_strategy(state):
 
 def is_top_strategy(state):
     return bool(state and state.get('strategy_type') == STRATEGY_TOP)
+
+
+def is_dwn_strategy(state):
+    return bool(state and state.get('strategy_type') == STRATEGY_DWN)
+
+
+def get_dwn_config():
+    return DwnConfig(early_window_end=DWN_EARLY_WINDOW_END, early_drop_percent=DWN_EARLY_DROP_PERCENT,
+                     prev_volume_ratio_min=DWN_PREV_VOLUME_RATIO_MIN, average_days=DWN_VOLUME_AVERAGE_DAYS,
+                     signal_start=DWN_SIGNAL_START_TIME, signal_end=DWN_SIGNAL_END_TIME,
+                     entry_deadline=DWN_ENTRY_DEADLINE)
+
+
+def validate_dwn_config():
+    get_dwn_config().validate()
+    if type(DWN_ENTRY_ORDER_QUANTITY) is not int or DWN_ENTRY_ORDER_QUANTITY <= 0:
+        raise ValueError('DWN 張數必須為正整數')
+    for value in (DWN_STOP_LOSS_PERCENT, DWN_TAKE_PROFIT_PERCENT):
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value < 100:
+            raise ValueError('DWN 風控百分比必須介於0與100')
+    time_tuple_to_minutes(DWN_FORCE_CLOSE_TIME, 'DWN_FORCE_CLOSE_TIME')
+    if not DWN_ENTRY_DEADLINE < DWN_FORCE_CLOSE_TIME <= (13, 30):
+        raise ValueError('DWN 平倉時間須晚於入場截止且不晚於13:30')
+    validate_daily_trade_cap('DWN_MAX_TRADES_PER_DAY', DWN_MAX_TRADES_PER_DAY)
 
 
 def get_top_config():
@@ -471,7 +510,8 @@ def verify_startup_snapshot_date(realtime_sdk):
             actual = str(record.get('time', ''))[:10] if isinstance(record, dict) else ''
             if actual != expected:
                 raise ValueError(f'{key} 快照日期={actual!r}，最近交易日={expected}')
-        if ENABLE_VOL and vol_history_reference_date != expected:
+        # DWN 前一日量比與 VOL 共用同一份五日量能；任一啟用時日期不符即終止。
+        if (ENABLE_VOL or ENABLE_DWN) and vol_history_reference_date != expected:
             raise ValueError(f'量能參考日={vol_history_reference_date!r}，最近交易日={expected}')
         # TOP 前一日資料缺漏時只停用TOP；有資料但日期不符視同快照過期（同VOL）。
         if ENABLE_TOP and top_history_by_symbol and top_history_reference_date != expected:
@@ -1411,7 +1451,8 @@ def recalc_entry_position_prices(state: Dict[str, Any]) -> bool:
     open_profit_target = entry_price * (optimize_profit_per / 100.0)
 
     if side == TRADE_SIDE_SHORT:
-        if is_avg_strategy(state) or is_vol_strategy(state) or is_ind_strategy(state) or is_top_strategy(state):
+        if (is_avg_strategy(state) or is_vol_strategy(state) or is_ind_strategy(state) or is_top_strategy(state)
+                or is_dwn_strategy(state)):
             state["profit_price"] = max(
                 floor_price_to_tick_value(entry_price - open_profit_target),
                 state.get("limit_down_price", 0),
@@ -1994,6 +2035,8 @@ def get_optimize_loss_profit_percent(state: Dict[str, Any]) -> tuple[float, floa
         return IND_STOP_LOSS_PERCENT, IND_TAKE_PROFIT_PERCENT
     if is_top_strategy(state):
         return TOP_STOP_LOSS_PERCENT, TOP_TAKE_PROFIT_PERCENT
+    if is_dwn_strategy(state):
+        return DWN_STOP_LOSS_PERCENT, DWN_TAKE_PROFIT_PERCENT
     if is_vol_strategy(state):
         return VOL_STOP_LOSS_PERCENT, VOL_TAKE_PROFIT_PERCENT
     if is_avg_strategy(state):
@@ -2010,6 +2053,8 @@ def get_force_close_time(state: Dict[str, Any] | None = None) -> tuple[int, int]
         return IND_FORCE_CLOSE_TIME
     if is_top_strategy(state):
         return TOP_FORCE_CLOSE_TIME
+    if is_dwn_strategy(state):
+        return DWN_FORCE_CLOSE_TIME
     if is_vol_strategy(state):
         return VOL_FORCE_CLOSE_TIME
     if is_avg_strategy(state):
@@ -2022,6 +2067,8 @@ def get_entry_order_quantity(state: Dict[str, Any] | None = None, strategy_type:
         return IND_ENTRY_ORDER_QUANTITY
     if strategy_type == STRATEGY_TOP or is_top_strategy(state):
         return TOP_ENTRY_ORDER_QUANTITY
+    if strategy_type == STRATEGY_DWN or is_dwn_strategy(state):
+        return DWN_ENTRY_ORDER_QUANTITY
     if strategy_type == STRATEGY_VOL or is_vol_strategy(state):
         return VOL_ENTRY_ORDER_QUANTITY
     if strategy_type == STRATEGY_AVG or is_avg_strategy(state):
@@ -2063,6 +2110,8 @@ def get_entry_check_end_time(state: Dict[str, Any]) -> tuple[int, int]:
         return IND_ENTRY_DEADLINE
     if is_top_strategy(state):
         return TOP_ENTRY_DEADLINE
+    if is_dwn_strategy(state):
+        return DWN_ENTRY_DEADLINE
     if is_vol_strategy(state):
         return VOL_ENTRY_DEADLINE
     if is_avg_strategy(state):
@@ -2072,11 +2121,14 @@ def get_entry_check_end_time(state: Dict[str, Any]) -> tuple[int, int]:
 
 def get_entry_check_start_time(state: Dict[str, Any] | None = None) -> tuple[int, int]:
     if state is None:
-        return min(AVG_ENTRY_START_TIME, VOL_SIGNAL_START_TIME, IND_STOCK_SCAN_START_TIME, TOP_SIGNAL_START_TIME)
+        return min(AVG_ENTRY_START_TIME, VOL_SIGNAL_START_TIME, IND_STOCK_SCAN_START_TIME, TOP_SIGNAL_START_TIME,
+                   DWN_SIGNAL_START_TIME)
     if state.get('strategy_type') == STRATEGY_IND:
         return IND_STOCK_SCAN_START_TIME
     if is_top_strategy(state):
         return TOP_SIGNAL_START_TIME
+    if is_dwn_strategy(state):
+        return DWN_SIGNAL_START_TIME
     if is_vol_strategy(state):
         return VOL_SIGNAL_START_TIME
     if is_avg_strategy(state) or get_current_entry_mode() == ENTRY_MODE_AVG:
@@ -2086,7 +2138,7 @@ def get_entry_check_start_time(state: Dict[str, Any] | None = None) -> tuple[int
 
 def get_latest_entry_check_end_time(states: Dict[str, Dict[str, Any]] | None = None) -> tuple[int, int]:
     # 尚未送單的候選不在 states；顯示截止時間仍須涵蓋所有策略。
-    times = [AVG_ENTRY_DEADLINE, VOL_ENTRY_DEADLINE, IND_ENTRY_DEADLINE, TOP_ENTRY_DEADLINE]
+    times = [AVG_ENTRY_DEADLINE, VOL_ENTRY_DEADLINE, IND_ENTRY_DEADLINE, TOP_ENTRY_DEADLINE, DWN_ENTRY_DEADLINE]
     times.extend(get_entry_check_end_time(state) for state in (states or {}).values())
     return max(times)
 
@@ -2098,6 +2150,7 @@ def is_strategy_enabled(strategy_type: str) -> bool:
         STRATEGY_VOL: ENABLE_VOL,
         STRATEGY_IND: ENABLE_IND,
         STRATEGY_TOP: ENABLE_TOP,
+        STRATEGY_DWN: ENABLE_DWN,
     }.get(strategy_type, False)
 
 
@@ -2116,7 +2169,7 @@ def validate_shared_risk_config() -> None:
 def validate_strategy_switches() -> None:
     if type(ENABLE_PROFIT_PROTECTION) is not bool:
         raise ValueError('ENABLE_PROFIT_PROTECTION 必須為布林值')
-    for name in ('ENABLE_AVG', 'ENABLE_VOL', 'ENABLE_IND', 'ENABLE_TOP'):
+    for name in ('ENABLE_AVG', 'ENABLE_VOL', 'ENABLE_IND', 'ENABLE_TOP', 'ENABLE_DWN'):
         if type(globals()[name]) is not bool:
             raise ValueError(f'{name} 必須為 True/False')
     if type(PREOPEN_TICKER_ATTEMPTS) is not int or PREOPEN_TICKER_ATTEMPTS <= 0:
@@ -2150,6 +2203,11 @@ def try_open_position(state: Dict[str, Any], mysdk):
     elif is_top_strategy(state):
         if (not state.get('top_entry_time')
                 or datetime.fromisoformat(state['top_entry_time']) > now_tpe()
+                or not finite_positive(state.get('last_price'))):
+            return
+    elif is_dwn_strategy(state):
+        if (not state.get('dwn_entry_time')
+                or datetime.fromisoformat(state['dwn_entry_time']) > now_tpe()
                 or not finite_positive(state.get('last_price'))):
             return
     elif is_avg_strategy(state):
@@ -2874,6 +2932,8 @@ def main(*, runtime_mode: str | None = None):
             vol_history_by_symbol = {}
         if ENABLE_VOL and not vol_history_by_symbol:
             print('[WARN] stock_data沒有VOL歷史量能，本日僅停用各檔VOL；請先重跑aggregate v3及v3_re')
+        if ENABLE_DWN and not vol_history_by_symbol:
+            print('[WARN] stock_data沒有歷史量能（vol_history_by_symbol），本日僅停用各檔DWN；請先重跑aggregate v3及v3_re')
         top_history_by_symbol = getattr(stock_data, 'top_history_by_symbol', {})
         top_history_reference_date = getattr(stock_data, 'top_history_reference_date', None)
         if not isinstance(top_history_by_symbol, dict):
@@ -2889,6 +2949,8 @@ def main(*, runtime_mode: str | None = None):
             validate_ind_config()
         if ENABLE_TOP:
             validate_top_config()
+        if ENABLE_DWN:
+            validate_dwn_config()
         wait_until_main_start_time()
         TRADE_API_DEGRADED_EVENT.clear()
         AVG_RUNTIME.session_state.update({"active": False, "last_scan_minute_key": None, "candidate_count": 0})

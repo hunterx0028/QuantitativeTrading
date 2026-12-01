@@ -23,6 +23,7 @@ STRATEGY_AVG = 'AVG'
 STRATEGY_VOL = 'VOL'
 STRATEGY_IND = 'IND'
 STRATEGY_TOP = 'TOP'
+STRATEGY_DWN = 'DWN'
 
 TRADE_SIDE_SHORT = 'SHORT'
 TRADE_SIDE_LONG = 'LONG'
@@ -41,12 +42,13 @@ REALTIME_QUOTE_START_TIME = (9, 3)  # 09:03 後才開始抓個股即時行情，
 
 # 共用股票池；候選可並存，同輪完整進場條件成立依順位送單，送單後才固定歸屬。
 STOCK_DATA_SOURCE = "T"
-STRATEGY_PRIORITY = ["AVG", "IND", "VOL", "TOP"]
+STRATEGY_PRIORITY = ["AVG", "IND", "VOL", "TOP", "DWN"]
 # 每日啟動前設定；False 停止該策略的新候選與進場，既有持倉仍繼續風控。
 ENABLE_AVG = True
 ENABLE_VOL = True
 ENABLE_IND = True
 ENABLE_TOP = True
+ENABLE_DWN = True
 PREOPEN_TICKER_ATTEMPTS = 2  # 開盤前資格查詢輪數；仍缺資料者盤中重試，確認前禁止入場
 # T: total_stocks；S: selected_stocks；共用候選流程使用副本。
 AVG_STAGE_1_START_TIME = (9, 0)
@@ -127,6 +129,21 @@ TOP_MARKET_KEY = 'TWSE:MARKET'  # symbol 由開盤前已驗證快照取得（IX0
 TOP_MARKET_REFERENCE_TIME = (9, 15)
 TOP_MARKET_RISE_FROM_0915_MAX = 0.5
 TOP_MARKET_RETRY_SECONDS = 5.0  # 大盤分K查詢失敗後重試間隔
+
+# DWN：v44 開盤先重挫、09:30 附近反彈站上均價後再跌破；完成分K確認後以即時報價入場，不等待下一根open。
+# 前一日量比沿用 stock_data.vol_history_by_symbol（與 VOL 同一份五日分K量能）。
+DWN_EARLY_WINDOW_END = (9, 30)  # 開盤重挫區間：09:00（含）至此（不含）的已完成分K
+DWN_EARLY_DROP_PERCENT = 5.0  # 區間最低價相對昨收跌幅 >= 此值
+DWN_PREV_VOLUME_RATIO_MIN = 1.33  # 前一日量 ÷ 前N日（含前一日）平均量 >= 此值
+DWN_VOLUME_AVERAGE_DAYS = 5  # 須與 vol_history_by_symbol 的天數一致，不一致者該檔停用DWN
+DWN_SIGNAL_START_TIME = (9, 30)  # 訊號棒最早時間
+DWN_SIGNAL_END_TIME = (9, 35)  # 訊號棒最晚時間（含）
+DWN_ENTRY_DEADLINE = (9, 36)  # 回測為訊號棒下一根open；訊號最晚09:35，實機最晚09:36:59入場
+DWN_STOP_LOSS_PERCENT = 2.0
+DWN_TAKE_PROFIT_PERCENT = 5.0
+DWN_FORCE_CLOSE_TIME = (12, 50)
+DWN_ENTRY_ORDER_QUANTITY = 1
+DWN_MAX_TRADES_PER_DAY = None  # 每日DWN嘗試送單筆數上限（含拒單／結果未知），達到後停止DWN新進場；None不限
 
 
 ORDER_RESULTS_UPDATE_SECONDS = 10.0  # 成交價量校正查詢間隔，避免每筆下單後立即查詢造成交易 API 連線異常
