@@ -42,6 +42,7 @@ from strategies.ind import IndConfig, IndRuntime
 from strategies.top import TopConfig
 from strategies.dwn import DwnConfig
 from strategies.mid import MidConfig
+from strategies.wav import WavConfig
 
 
 class TeeStream:
@@ -76,6 +77,7 @@ from strategy_config import (
     STRATEGY_TOP,
     STRATEGY_DWN,
     STRATEGY_MID,
+    STRATEGY_WAV,
     TRADE_SIDE_SHORT,
     TRADE_SIDE_LONG,
     ENABLE_PROFIT_PROTECTION,
@@ -92,6 +94,7 @@ from strategy_config import (
     ENABLE_TOP,
     ENABLE_DWN,
     ENABLE_MID,
+    ENABLE_WAV,
     PREOPEN_TICKER_ATTEMPTS,
     AVG_STAGE_1_START_TIME,
     AVG_STAGE_1_MIN_BARS,
@@ -183,6 +186,17 @@ from strategy_config import (
     MID_FORCE_CLOSE_TIME,
     MID_ENTRY_ORDER_QUANTITY,
     MID_MAX_TRADES_PER_DAY,
+    WAV_PIVOT_PERCENT,
+    WAV_MAX_PATTERN_BARS,
+    WAV_MIN_CLOSE_VS_AVERAGE_PERCENT,
+    WAV_SIGNAL_START_TIME,
+    WAV_SIGNAL_END_TIME,
+    WAV_ENTRY_DEADLINE,
+    WAV_STOP_LOSS_PERCENT,
+    WAV_TAKE_PROFIT_PERCENT,
+    WAV_FORCE_CLOSE_TIME,
+    WAV_ENTRY_ORDER_QUANTITY,
+    WAV_MAX_TRADES_PER_DAY,
     ORDER_RESULTS_UPDATE_SECONDS,
     ORDER_RESULTS_QUERY_START_TIME,
     ORDER_RESULTS_RATE_LIMIT_COOLDOWN_SECONDS,
@@ -365,6 +379,30 @@ def validate_mid_config():
     if not MID_ENTRY_DEADLINE < MID_FORCE_CLOSE_TIME <= (13, 15):
         raise ValueError('MID 平倉時間須晚於入場截止且不晚於13:15')
     validate_daily_trade_cap('MID_MAX_TRADES_PER_DAY', MID_MAX_TRADES_PER_DAY)
+
+
+def is_wav_strategy(state):
+    return bool(state and state.get('strategy_type') == STRATEGY_WAV)
+
+
+def get_wav_config():
+    return WavConfig(pivot_percent=WAV_PIVOT_PERCENT, max_pattern_bars=WAV_MAX_PATTERN_BARS,
+                     min_close_vs_average_percent=WAV_MIN_CLOSE_VS_AVERAGE_PERCENT,
+                     signal_start=WAV_SIGNAL_START_TIME, signal_end=WAV_SIGNAL_END_TIME,
+                     entry_deadline=WAV_ENTRY_DEADLINE)
+
+
+def validate_wav_config():
+    get_wav_config().validate()
+    if type(WAV_ENTRY_ORDER_QUANTITY) is not int or WAV_ENTRY_ORDER_QUANTITY <= 0:
+        raise ValueError('WAV 張數必須為正整數')
+    for value in (WAV_STOP_LOSS_PERCENT, WAV_TAKE_PROFIT_PERCENT):
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value < 100:
+            raise ValueError('WAV 風控百分比必須介於0與100')
+    time_tuple_to_minutes(WAV_FORCE_CLOSE_TIME, 'WAV_FORCE_CLOSE_TIME')
+    if not WAV_ENTRY_DEADLINE < WAV_FORCE_CLOSE_TIME <= (13, 15):
+        raise ValueError('WAV 平倉時間須晚於入場截止且不晚於13:15')
+    validate_daily_trade_cap('WAV_MAX_TRADES_PER_DAY', WAV_MAX_TRADES_PER_DAY)
 
 
 def get_top_config():
@@ -1491,7 +1529,7 @@ def recalc_entry_position_prices(state: Dict[str, Any]) -> bool:
 
     if side == TRADE_SIDE_SHORT:
         if (is_avg_strategy(state) or is_vol_strategy(state) or is_ind_strategy(state) or is_top_strategy(state)
-                or is_dwn_strategy(state) or is_mid_strategy(state)):
+                or is_dwn_strategy(state) or is_mid_strategy(state) or is_wav_strategy(state)):
             state["profit_price"] = max(
                 floor_price_to_tick_value(entry_price - open_profit_target),
                 state.get("limit_down_price", 0),
@@ -2078,6 +2116,8 @@ def get_optimize_loss_profit_percent(state: Dict[str, Any]) -> tuple[float, floa
         return DWN_STOP_LOSS_PERCENT, DWN_TAKE_PROFIT_PERCENT
     if is_mid_strategy(state):
         return MID_STOP_LOSS_PERCENT, MID_TAKE_PROFIT_PERCENT
+    if is_wav_strategy(state):
+        return WAV_STOP_LOSS_PERCENT, WAV_TAKE_PROFIT_PERCENT
     if is_vol_strategy(state):
         return VOL_STOP_LOSS_PERCENT, VOL_TAKE_PROFIT_PERCENT
     if is_avg_strategy(state):
@@ -2098,6 +2138,8 @@ def get_force_close_time(state: Dict[str, Any] | None = None) -> tuple[int, int]
         return DWN_FORCE_CLOSE_TIME
     if is_mid_strategy(state):
         return MID_FORCE_CLOSE_TIME
+    if is_wav_strategy(state):
+        return WAV_FORCE_CLOSE_TIME
     if is_vol_strategy(state):
         return VOL_FORCE_CLOSE_TIME
     if is_avg_strategy(state):
@@ -2114,6 +2156,8 @@ def get_entry_order_quantity(state: Dict[str, Any] | None = None, strategy_type:
         return DWN_ENTRY_ORDER_QUANTITY
     if strategy_type == STRATEGY_MID or is_mid_strategy(state):
         return MID_ENTRY_ORDER_QUANTITY
+    if strategy_type == STRATEGY_WAV or is_wav_strategy(state):
+        return WAV_ENTRY_ORDER_QUANTITY
     if strategy_type == STRATEGY_VOL or is_vol_strategy(state):
         return VOL_ENTRY_ORDER_QUANTITY
     if strategy_type == STRATEGY_AVG or is_avg_strategy(state):
@@ -2159,6 +2203,8 @@ def get_entry_check_end_time(state: Dict[str, Any]) -> tuple[int, int]:
         return DWN_ENTRY_DEADLINE
     if is_mid_strategy(state):
         return MID_ENTRY_DEADLINE
+    if is_wav_strategy(state):
+        return WAV_ENTRY_DEADLINE
     if is_vol_strategy(state):
         return VOL_ENTRY_DEADLINE
     if is_avg_strategy(state):
@@ -2169,7 +2215,7 @@ def get_entry_check_end_time(state: Dict[str, Any]) -> tuple[int, int]:
 def get_entry_check_start_time(state: Dict[str, Any] | None = None) -> tuple[int, int]:
     if state is None:
         return min(AVG_ENTRY_START_TIME, VOL_SIGNAL_START_TIME, IND_STOCK_SCAN_START_TIME, TOP_SIGNAL_START_TIME,
-                   DWN_SIGNAL_START_TIME, MID_SIGNAL_START_TIME)
+                   DWN_SIGNAL_START_TIME, MID_SIGNAL_START_TIME, WAV_SIGNAL_START_TIME)
     if state.get('strategy_type') == STRATEGY_IND:
         return IND_STOCK_SCAN_START_TIME
     if is_top_strategy(state):
@@ -2178,6 +2224,8 @@ def get_entry_check_start_time(state: Dict[str, Any] | None = None) -> tuple[int
         return DWN_SIGNAL_START_TIME
     if is_mid_strategy(state):
         return MID_SIGNAL_START_TIME
+    if is_wav_strategy(state):
+        return WAV_SIGNAL_START_TIME
     if is_vol_strategy(state):
         return VOL_SIGNAL_START_TIME
     if is_avg_strategy(state) or get_current_entry_mode() == ENTRY_MODE_AVG:
@@ -2188,7 +2236,7 @@ def get_entry_check_start_time(state: Dict[str, Any] | None = None) -> tuple[int
 def get_latest_entry_check_end_time(states: Dict[str, Dict[str, Any]] | None = None) -> tuple[int, int]:
     # 尚未送單的候選不在 states；顯示截止時間仍須涵蓋所有策略。
     times = [AVG_ENTRY_DEADLINE, VOL_ENTRY_DEADLINE, IND_ENTRY_DEADLINE, TOP_ENTRY_DEADLINE, DWN_ENTRY_DEADLINE,
-             MID_ENTRY_DEADLINE]
+             MID_ENTRY_DEADLINE, WAV_ENTRY_DEADLINE]
     times.extend(get_entry_check_end_time(state) for state in (states or {}).values())
     return max(times)
 
@@ -2202,6 +2250,7 @@ def is_strategy_enabled(strategy_type: str) -> bool:
         STRATEGY_TOP: ENABLE_TOP,
         STRATEGY_DWN: ENABLE_DWN,
         STRATEGY_MID: ENABLE_MID,
+        STRATEGY_WAV: ENABLE_WAV,
     }.get(strategy_type, False)
 
 
@@ -2220,7 +2269,7 @@ def validate_shared_risk_config() -> None:
 def validate_strategy_switches() -> None:
     if type(ENABLE_PROFIT_PROTECTION) is not bool:
         raise ValueError('ENABLE_PROFIT_PROTECTION 必須為布林值')
-    for name in ('ENABLE_AVG', 'ENABLE_VOL', 'ENABLE_IND', 'ENABLE_TOP', 'ENABLE_DWN', 'ENABLE_MID'):
+    for name in ('ENABLE_AVG', 'ENABLE_VOL', 'ENABLE_IND', 'ENABLE_TOP', 'ENABLE_DWN', 'ENABLE_MID', 'ENABLE_WAV'):
         if type(globals()[name]) is not bool:
             raise ValueError(f'{name} 必須為 True/False')
     if type(PREOPEN_TICKER_ATTEMPTS) is not int or PREOPEN_TICKER_ATTEMPTS <= 0:
@@ -2264,6 +2313,11 @@ def try_open_position(state: Dict[str, Any], mysdk):
     elif is_mid_strategy(state):
         if (not state.get('mid_entry_time')
                 or datetime.fromisoformat(state['mid_entry_time']) > now_tpe()
+                or not finite_positive(state.get('last_price'))):
+            return
+    elif is_wav_strategy(state):
+        if (not state.get('wav_entry_time')
+                or datetime.fromisoformat(state['wav_entry_time']) > now_tpe()
                 or not finite_positive(state.get('last_price'))):
             return
     elif is_avg_strategy(state):
@@ -3009,6 +3063,8 @@ def main(*, runtime_mode: str | None = None):
             validate_dwn_config()
         if ENABLE_MID:
             validate_mid_config()
+        if ENABLE_WAV:
+            validate_wav_config()
         wait_until_main_start_time()
         TRADE_API_DEGRADED_EVENT.clear()
         AVG_RUNTIME.session_state.update({"active": False, "last_scan_minute_key": None, "candidate_count": 0})

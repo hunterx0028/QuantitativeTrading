@@ -25,6 +25,7 @@ STRATEGY_IND = 'IND'
 STRATEGY_TOP = 'TOP'
 STRATEGY_DWN = 'DWN'
 STRATEGY_MID = 'MID'
+STRATEGY_WAV = 'WAV'
 
 TRADE_SIDE_SHORT = 'SHORT'
 TRADE_SIDE_LONG = 'LONG'
@@ -43,7 +44,7 @@ REALTIME_QUOTE_START_TIME = (9, 3)  # 09:03 後才開始抓個股即時行情，
 
 # 共用股票池；候選可並存，同輪完整進場條件成立依順位送單，送單後才固定歸屬。
 STOCK_DATA_SOURCE = "T"
-STRATEGY_PRIORITY = ["AVG", "IND", "VOL", "TOP", "DWN", "MID"]
+STRATEGY_PRIORITY = ["AVG", "IND", "VOL", "TOP", "DWN", "MID", "WAV"]
 # 每日啟動前設定；False 停止該策略的新候選與進場，既有持倉仍繼續風控。
 ENABLE_AVG = True
 ENABLE_VOL = True
@@ -51,6 +52,7 @@ ENABLE_IND = True
 ENABLE_TOP = True
 ENABLE_DWN = True
 ENABLE_MID = True
+ENABLE_WAV = True
 PREOPEN_TICKER_ATTEMPTS = 2  # 開盤前資格查詢輪數；仍缺資料者盤中重試，確認前禁止入場
 # T: total_stocks；S: selected_stocks；共用候選流程使用副本。
 AVG_STAGE_1_START_TIME = (9, 0)
@@ -160,6 +162,19 @@ MID_TAKE_PROFIT_PERCENT = 5.0
 MID_FORCE_CLOSE_TIME = (13, 0)  # 須早於13:25收盤集合競價，預留平倉處理時間
 MID_ENTRY_ORDER_QUANTITY = 1
 MID_MAX_TRADES_PER_DAY = None  # 每日MID嘗試送單筆數上限（含拒單／結果未知），達到後停止MID新進場；None不限
+
+# WAV：v46 假突破後跌破前低放空（H0→L1→H1>=H0→確認H1→close<L1）；完成分K確認後以即時報價入場。
+WAV_PIVOT_PERCENT = 2.25  # 轉折確認門檻：自暫時高（低）點 close 回落（反彈）>= 昨收 × 此百分比
+WAV_MAX_PATTERN_BARS = 37  # H0 至訊號棒的分K數上限（以已完成分K的序號差計）
+WAV_MIN_CLOSE_VS_AVERAGE_PERCENT = -0.4  # 訊號棒 close 相對 average 的最低百分比；average 無效不進場
+WAV_SIGNAL_START_TIME = (9, 30)  # 訊號棒最早時間（含）
+WAV_SIGNAL_END_TIME = (12, 0)  # 訊號棒最晚時間（不含）
+WAV_ENTRY_DEADLINE = (12, 0)  # 回測為訊號棒下一根open；訊號最晚11:59，實機最晚12:00:59入場
+WAV_STOP_LOSS_PERCENT = 2.0
+WAV_TAKE_PROFIT_PERCENT = 5.0
+WAV_FORCE_CLOSE_TIME = (12, 50)
+WAV_ENTRY_ORDER_QUANTITY = 1
+WAV_MAX_TRADES_PER_DAY = None  # 每日WAV嘗試送單筆數上限（含拒單／結果未知），達到後停止WAV新進場；None不限
 
 
 ORDER_RESULTS_UPDATE_SECONDS = 10.0  # 成交價量校正查詢間隔，避免每筆下單後立即查詢造成交易 API 連線異常

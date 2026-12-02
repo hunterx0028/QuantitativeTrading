@@ -80,6 +80,8 @@ class SharedCandidateFlow:
             supported.add(a.STRATEGY_DWN)
         if hasattr(a, 'STRATEGY_MID'):
             supported.add(a.STRATEGY_MID)
+        if hasattr(a, 'STRATEGY_WAV'):
+            supported.add(a.STRATEGY_WAV)
         if len(a.STRATEGY_PRIORITY) != len(supported) or set(a.STRATEGY_PRIORITY) != supported:
             raise ValueError(f"STRATEGY_PRIORITY 必須各包含 {sorted(supported)} 一次")
         if a.STOCK_DATA_SOURCE not in ("T", "S"):
@@ -209,6 +211,8 @@ class SharedCandidateFlow:
             deadlines.append((a.STRATEGY_DWN, a.DWN_ENTRY_DEADLINE))
         if hasattr(a, 'STRATEGY_MID'):
             deadlines.append((a.STRATEGY_MID, a.MID_ENTRY_DEADLINE))
+        if hasattr(a, 'STRATEGY_WAV'):
+            deadlines.append((a.STRATEGY_WAV, a.WAV_ENTRY_DEADLINE))
         return deadlines
 
     def check_avg_eligibility(self, symbol, completed, previous_close, now, disabled):
@@ -353,6 +357,15 @@ class SharedCandidateFlow:
             elif signal:
                 state = self.add_candidate(symbol, a.STRATEGY_MID, signal, ticker, now)
                 state['mid_quote_not_before'] = a.time.monotonic()
+        if (hasattr(a, 'STRATEGY_WAV') and a.STRATEGY_WAV not in disabled
+                and a.STRATEGY_WAV not in candidates):
+            signal, reason = a.get_wav_config().find_candidate(bars, float(row[5]), cutoff, up, down)
+            if reason:
+                disabled.add(a.STRATEGY_WAV)
+                a.trade_log('WAV_REJECTED', symbol=symbol, reason=reason)
+            elif signal:
+                state = self.add_candidate(symbol, a.STRATEGY_WAV, signal, ticker, now)
+                state['wav_quote_not_before'] = a.time.monotonic()
         if a.STRATEGY_AVG not in disabled:
             checks = self.check_avg_eligibility(symbol, completed, float(row[5]), cutoff, disabled)
             if (a.STRATEGY_AVG not in disabled and a.STRATEGY_AVG not in candidates
@@ -422,6 +435,7 @@ class SharedCandidateFlow:
             is_top = strategy == getattr(a, 'STRATEGY_TOP', None)
             is_dwn = strategy == getattr(a, 'STRATEGY_DWN', None)
             is_mid = strategy == getattr(a, 'STRATEGY_MID', None)
+            is_wav = strategy == getattr(a, 'STRATEGY_WAV', None)
             # 所有策略共用：入場前曾觸及漲跌停，當日不得進場。
             if high >= state['limit_up_price'] or low <= state['limit_down_price']:
                 self.disabled.setdefault(symbol, set()).add(strategy)
@@ -461,6 +475,12 @@ class SharedCandidateFlow:
                         or datetime.fromisoformat(state['mid_entry_time']) > now
                         or requested_at is None
                         or requested_at < state.get('mid_quote_not_before', float('inf'))):
+                    continue
+            elif is_wav:
+                if (not state.get('wav_entry_time')
+                        or datetime.fromisoformat(state['wav_entry_time']) > now
+                        or requested_at is None
+                        or requested_at < state.get('wav_quote_not_before', float('inf'))):
                     continue
             elif a.is_avg_strategy(state):
                 if not state.get('avg_entry_time') or datetime.fromisoformat(state['avg_entry_time']) > now:
@@ -535,10 +555,11 @@ class SharedCandidateFlow:
                     a.get_ind_market_snapshot()['previous_close'], cutoff)
                 if decision is not None:
                     a.trade_log('IND_MARKET_DECISION', passed=decision['passed'],
-                                market_time=decision['dt'].isoformat(), change=decision['change'],
+                                market_time=decision['dt'].isoformat(),
                                 market_drop_percent=-config.market_drop_percent,
-                                normalized_close_slope=decision.get('normalized_close_slope'),
-                                market_max_normalized_slope=config.market_max_normalized_slope)
+                                change=decision['change'],
+                                market_max_normalized_slope=config.market_max_normalized_slope,
+                                normalized_close_slope=decision.get('normalized_close_slope'))
                     if decision['passed']:
                         self.last_scan = None  # 本分鐘先前可能因等待大盤而略過IND，立即允許首輪掃描。
             except Exception as exc:
@@ -655,6 +676,8 @@ class SharedCandidateFlow:
             starts.append(a.DWN_SIGNAL_START_TIME)
         if hasattr(a, 'STRATEGY_MID') and self.strategy_enabled(a.STRATEGY_MID):
             starts.append(a.MID_SIGNAL_START_TIME)
+        if hasattr(a, 'STRATEGY_WAV') and self.strategy_enabled(a.STRATEGY_WAV):
+            starts.append(a.WAV_SIGNAL_START_TIME)
         start = min(starts) if starts else (23, 59)
         if (not self.candles and self.scan_timing is None
                 and minute != self.last_scan and now.second >= a.AVG_CANDLE_POLL_SECOND
