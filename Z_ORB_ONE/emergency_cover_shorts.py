@@ -3,7 +3,7 @@ r"""當沖作空逃生程式：主程式中斷時，找出今日現股當沖賣�
 
 只在本機執行（不做 Docker 版）。流程：
 1. 登入玉山交易 SDK，查詢今日委託明細（get_order_results）。
-2. 依「已成交」計算每檔淨空單：現股當沖賣（S／A）成交股數 − 現股買進（B／0）成交股數，只看整股（ap_code=1）。
+2. 帳戶限只做當沖放空：依 buy_sell 計算每檔賣出（S）成交股數 − 買進（B）成交股數，不依 trade 篩選，只看整股（ap_code=1）。
 3. 列出淨空單與仍在途的委託；確認後先刪除這些股票所有仍可刪的在途委託（避免空單繼續成交或重複回補）。
 4. 重新查詢、重算淨空單，逐檔送出市價買進（現股），市價遭拒則改送漲停價買進（同主程式備援）。
 5. 輪詢委託結果，回報每檔回補成交股數與均價；未完全回補者列為「須人工處理」。
@@ -84,14 +84,14 @@ def query_order_results(sdk):
 
 
 def is_day_short_sell(row):
+    """專用放空帳戶：整股賣出即作空，不依查詢回傳的 trade 分類。"""
     return (str(row.get('buy_sell', '')) == Action.Sell.value
-            and str(row.get('trade', '')) == Trade.DayTradingSell.value
             and str(row.get('ap_code', '')) == APCode.Common.value)
 
 
 def is_cash_buy(row):
+    """專用放空帳戶：整股買進即回補，不依查詢回傳的 trade 分類。"""
     return (str(row.get('buy_sell', '')) == Action.Buy.value
-            and str(row.get('trade', '')) == Trade.Cash.value
             and str(row.get('ap_code', '')) == APCode.Common.value)
 
 
@@ -104,7 +104,7 @@ def working_shares(row):
     return remaining
 
 
-def summarize(results):
+def summarize(results, *, include_completed=False):
     """回傳 {股票代號: dict(name, sold, bought, net_short, working=[row...])}，只含有當沖賣或在途委託的股票。"""
     book = {}
     for row in results:
@@ -126,7 +126,8 @@ def summarize(results):
         if not item['has_short']:
             continue  # 今日沒有當沖賣的股票不處理（例如單純買進的現股）
         item['net_short'] = item['sold'] - item['bought']
-        if item['net_short'] > 0 or item['working']:
+        if (item['net_short'] > 0 or item['working']
+                or (include_completed and item['sold'] > 0 and item['net_short'] == 0)):
             result[code] = item
     return result
 
@@ -156,6 +157,28 @@ def describe_row(row):
     return (f"書號={row.get('ord_no', '')} {side} 委託={shares(row, 'org_qty') // 1000}張 "
             f"成交={shares(row, 'mat_qty') // 1000}張 刪除={shares(row, 'cel_qty') // 1000}張 "
             f"在途={working_shares(row) // 1000}張")
+
+
+def print_query_details(results):
+    """列出查詢回傳及分類依據，避免被彙總篩選的委託無從核對。"""
+    print('\n===== 今日券商委託明細（含未納入回補計算者） =====', flush=True)
+    if not results:
+        print('（無）', flush=True)
+    for row in sorted(results, key=lambda r: (str(r.get('ord_date', '')), str(r.get('ord_time', '')))):
+        code = str(row.get('stock_no', '')).strip()
+        name = str(row.get('stock_name', '') or '').strip() or STOCK_NAMES.get(code, '')
+        average_price = row.get('avg_price') if shares(row, 'mat_qty') > 0 else None
+        average_text = str(average_price) if average_price not in (None, '', 0, '0') else '—'
+        time_fields = {key: value for key, value in row.items()
+                       if str(key).lower() != 'work_date' and (
+                           any(token in str(key).lower() for token in ('time', 'date'))
+                           or str(key).lower().endswith(('_dt', '_tm')))}
+        print(
+            f"股票={code} 名稱={name or '未知'} 書號={row.get('ord_no', '')} "
+            f"成交均價={average_text} "
+            f"buy_sell={row.get('buy_sell')!r} trade={row.get('trade')!r} "
+            f"ap_code={row.get('ap_code')!r} org_qty={row.get('org_qty')!r} "
+            f"時間欄位={time_fields if time_fields else '券商未回傳可辨識的時間欄位'}", flush=True)
 
 
 def print_book(book, title):
@@ -302,7 +325,15 @@ def main():
     sdk.login()  # 本機模式：密碼由 keyring 提供，缺少時會詢問
     log('交易 SDK 登入成功')
 
-    book = summarize(query_order_results(sdk))
+    results = query_order_results(sdk)
+    log(f'今日委託查詢成功：共 {len(results)} 筆委託明細')
+    print_query_details(results)
+    all_book = summarize(results, include_completed=True)
+    completed = {code: item for code, item in all_book.items()
+                 if item['sold'] > 0 and item['net_short'] == 0 and not item['working']}
+    print_book(completed, '今日已完成當沖交易（賣出與買進成交股數相等，且無在途委託）')
+    book = {code: item for code, item in all_book.items()
+            if item['net_short'] > 0 or item['working']}
     print_book(book, '今日當沖作空未平倉（依券商成交計算）')
     targets = {code: item for code, item in book.items() if item['net_short'] >= 1000 or item['working']}
     if not targets:

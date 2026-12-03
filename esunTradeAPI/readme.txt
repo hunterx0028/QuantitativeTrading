@@ -22,9 +22,13 @@ pip install esun_marketdata-2.2.0-cp37-abi3-win_amd64.whl
 pip install numpy matplotlib pytz requests urllib3 keyring
 
 
-# 換電腦時可能需要在 pycharm 的 Termianl 下切換到 esunTradeAPI 資料夾，執行 esunAPILogin.py
-cd esunTradeAPI
-python esunAPILogin.py
+# 換電腦時可在專案根目錄的 Terminal 執行，不必先切換目錄
+python esunTradeAPI\esunAPILogin.py
+
+# 程式固定讀取 esunTradeAPI\config.ini，不受啟動目錄影響。
+# [Cert] Path 若為相對路徑，以 esunTradeAPI 資料夾為基準；也支援絕對路徑。
+# 例如 Path = account.p12，憑證應放在 esunTradeAPI\account.p12。
+# 執行前會檢查設定檔與憑證檔是否存在。
 
 Enter esun account password:
 am1PumpKin

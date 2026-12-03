@@ -3135,8 +3135,8 @@ def main(*, runtime_mode: str | None = None):
         for executor in (AVG_CANDLE_EXECUTOR, AVG_POSITION_QUOTE_EXECUTOR, MARKET_SCAN_EXECUTOR,
                          CANDIDATE_QUOTE_EXECUTOR):
             executor.shutdown(wait=False, cancel_futures=True)
-        shutdown_trade_sdk(environment, sdk)
-        environment.safe_logout_sdk("EsunMarketdata", realtime_sdk)
+        # 此版 SDK 的 logout() 會刪除 keyring 密碼；保留供桌面監控與緊急回補登入。
+        # 停止送單及背景工作已在上方處理，結束時不呼叫交易／行情 SDK logout()。
         sys.stdout = original_stdout
         sys.stderr = original_stderr
         try:

@@ -311,6 +311,16 @@ class SharedCandidateFlow:
         cutoff = min(requested_at or now, now)
         bars = a.parse_avg_candles(response.get('data'), cutoff)
         completed = [b for b in bars if b['dt'] < cutoff.replace(second=0, microsecond=0)]
+        session = cutoff.replace(hour=9, minute=0, second=0, microsecond=0)
+        if any(b['dt'] >= session and (
+                Decimal(str(b['high'])) >= Decimal(str(up))
+                or Decimal(str(b['low'])) <= Decimal(str(down))) for b in completed):
+            for strategy in a.STRATEGY_PRIORITY:
+                if strategy not in disabled and self.strategy_enabled(strategy):
+                    disabled.add(strategy)
+                    a.trade_log(f'{strategy}_REJECTED', symbol=symbol, reason='limit_touched')
+            self.prune(symbol, now)
+            return
         candidates = self.candidates.setdefault(symbol, {})
         if (self.ind_runtime is not None and a.STRATEGY_IND not in disabled
                 and a.STRATEGY_IND not in candidates):
@@ -440,7 +450,7 @@ class SharedCandidateFlow:
             if high >= state['limit_up_price'] or low <= state['limit_down_price']:
                 self.disabled.setdefault(symbol, set()).add(strategy)
                 self.prune(symbol, now)
-                a.trade_log('CANDIDATE_LIMIT_TOUCHED', symbol=symbol, strategy=strategy)
+                a.trade_log(f'{strategy}_REJECTED', symbol=symbol, reason='limit_touched')
                 continue
             if not a.check_open_status(state):
                 continue
