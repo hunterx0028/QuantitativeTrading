@@ -15,10 +15,11 @@ r"""從臺灣期貨交易所抓取台指期（TX）夜盤收盤，更新 stock_d
     python Z_ORB_ONE\update_tx_night_session.py --dry-run
     python Z_ORB_ONE\update_tx_night_session.py --date 2026-11-30
   第一行：依 stock_data.py 的大盤日期抓取並寫回
-  --dry-run：只抓取並顯示，不寫回 stock_data.py 或 JSON
+  --dry-run：只抓取並顯示，不寫回 stock_data.py 或 JSON，也不複製檔案
   --date：指定夜盤開始日（YYYY-MM-DD），不使用 stock_data.py 的大盤日期
   JSON 保留歷史夜盤資料：新日期追加一筆，同日期更新原有資料，不清空歷史。
   即使 stock_data.py 內容相同，仍會同步 JSON，補入缺少的日期。
+  更新完成後，將 COPY_SOURCE_PATHS 的檔案複製至 COPY_DESTINATION_DIRS（覆寫同名檔案）。
   夜盤在隔日 05:00 結束；期交所公布後才抓得到，抓不到時不會改動 stock_data.py。
 """
 import argparse
@@ -27,6 +28,7 @@ import csv
 import io
 import os
 import re
+import shutil
 import sys
 import tempfile
 from datetime import date, datetime, timedelta
@@ -37,6 +39,12 @@ import requests
 
 BASE_DIR = Path(__file__).resolve().parent
 STOCK_DATA_PATH = BASE_DIR / 'stock_data.py'
+STRATEGY_CONFIG_PATH = BASE_DIR / 'strategy_config.py'
+COPY_SOURCE_PATHS = (STOCK_DATA_PATH, STRATEGY_CONFIG_PATH)
+COPY_DESTINATION_DIRS = (
+    Path(r'C:\Users\leegu\OneDrive\CodeExchange\external'),
+    Path(r'C:\Users\leegu\quant_trading\external'),
+)
 MARKET_KEY = 'TWSE:MARKET'
 VARIABLE = 'tx_night_session_close'
 TAIFEX_URL = 'https://www.taifex.com.tw/cht/3/futDataDown'
@@ -156,6 +164,19 @@ def write_stock_data(raw, source, new_line):
             os.remove(temp)
 
 
+def copy_updated_files():
+    """夜盤與 JSON 更新成功後，將來源檔案複製至所有目的資料夾。"""
+    for source_path in COPY_SOURCE_PATHS:
+        if not source_path.is_file():
+            raise FileNotFoundError(f'找不到要複製的來源檔案：{source_path}')
+    for destination_dir in COPY_DESTINATION_DIRS:
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        for source_path in COPY_SOURCE_PATHS:
+            destination_path = destination_dir / source_path.name
+            shutil.copy2(source_path, destination_path)
+            log(f'已複製 {source_path} → {destination_path}')
+
+
 def main():
     parser = argparse.ArgumentParser(description='抓取台指期夜盤並更新 stock_data.py')
     parser.add_argument('--dry-run', action='store_true', help='只抓取並顯示，不寫回 stock_data.py')
@@ -202,6 +223,7 @@ def main():
     }
     update_tx_night_session_close(record, cache_dir=BASE_DIR / 'analysis_strategy' / 'analysis_json_cache')
     log(f'已依日期 {record["date"]} 新增或更新 TX_night_session_close.json（保留其他歷史資料）')
+    copy_updated_files()
 
 
 if __name__ == '__main__':
